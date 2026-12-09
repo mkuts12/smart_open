@@ -37,6 +37,9 @@ PACKAGE CONTENTS
     webhdfs
 
 FUNCTIONS
+    __getattr__(name: str) -> object
+        Import ``smart_open.s3`` and the other transport submodules on first access (PEP 562).
+
     open(uri: 'Uri', mode: 'str' = 'r', buffering: 'int' = -1, encoding: 'str | None' = None, errors: 'str | None' = None, newline: 'str | None' = None, closefd: 'bool' = True, opener: 'Callable[[str, int], int] | None' = None, compression: 'str' = 'infer_from_extension', compression_kwargs: 'CompressionKwargs | None' = None, transport_params: 'TransportParams | None' = None) -> 'IO[Any]'
         Open the URI object, returning a file-like object.
 

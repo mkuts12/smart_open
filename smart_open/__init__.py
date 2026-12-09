@@ -22,6 +22,7 @@ The main functions are:
 """
 
 import contextlib
+import importlib
 import logging
 from importlib.metadata import PackageNotFoundError, version
 
@@ -41,3 +42,16 @@ __all__ = [
     "parse_uri",
     "register_compressor",
 ]
+
+# Submodules that ``import smart_open`` used to import eagerly; now imported on first attribute access.
+_LAZY_SUBMODULES = frozenset(
+    {"azure", "bytebuffer", "concurrency", "constants", "ftp", "gcs", "hdfs", "http", "s3", "ssh", "webhdfs"}
+)
+
+
+def __getattr__(name: str) -> object:
+    """Import ``smart_open.s3`` and the other transport submodules on first access (PEP 562)."""
+    if name in _LAZY_SUBMODULES:
+        return importlib.import_module(f"{__name__}.{name}")
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import smart_open
 
-# open() documents each transport whose dependencies are installed, and pydoc formats signatures per Python version, so the script pins both
+# pydoc formats signatures per Python version, so the script pins it
 helptext = pydoc.render_doc(smart_open, "Help on %s:", renderer=pydoc.plaintext).strip()
 
 # remove the user-specific FILE and VERSION section at the bottom to make this script reproducible

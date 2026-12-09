@@ -15,7 +15,7 @@ from collections import OrderedDict
 from unittest import mock
 
 import google.api_core.exceptions
-import google.cloud
+import google.cloud.exceptions
 import pytest
 
 import smart_open

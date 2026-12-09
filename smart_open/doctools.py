@@ -12,17 +12,23 @@ For internal use only.
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import functools
+import importlib
+import importlib.util
 import inspect
 import io
+import re
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from . import compression, transport
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 #
 # Python 3.13+ automatically trims docstrings (like inspect.cleandoc),
@@ -34,6 +40,9 @@ if sys.version_info >= (3, 13):
 else:
     PLACEHOLDER = "    smart_open/doctools.py magic goes here"
     LPAD = "    "
+
+_TRANSPORT_OPEN = re.compile(r"^def open\(", re.MULTILINE)
+_NEXT_TOP_LEVEL_LINE = re.compile(r"^[^\s#)]", re.MULTILINE)
 
 
 def extract_kwargs(docstring: str | None) -> list[list[Any]]:
@@ -161,6 +170,75 @@ def extract_examples_from_readme(indent: str | None = None) -> str:
         return indent + "See README.md"
 
 
+def _parse_up_to_open(source: str) -> ast.Module:
+    """Parse a transport's source up to the end of ``open``, as parsing all of ``s3.py`` costs MBs of memory.
+
+    Falls back to the whole source when the cut is not valid Python or drops ``SCHEME``/``SCHEMES``.
+    """
+    match = _TRANSPORT_OPEN.search(source)
+    end = _NEXT_TOP_LEVEL_LINE.search(source, match.end()) if match else None
+    if end:
+        with contextlib.suppress(SyntaxError):
+            tree = ast.parse(source[: end.start()])
+            names = {
+                t.id
+                for n in tree.body
+                if isinstance(n, ast.Assign)
+                for t in n.targets
+                if isinstance(t, ast.Name)
+            }
+            if names & {"SCHEME", "SCHEMES"}:
+                return tree
+    return ast.parse(source)
+
+
+@functools.cache
+def _read_transport_metadata(module_name: str) -> ModuleType | None:
+    """Read a transport's documented attributes from its source, as importing it would import its cloud SDK.
+
+    The stand-in module has ``__file__``, ``__doc__``, ``open.__doc__`` and the literal ``SCHEME``,
+    ``SCHEMES`` and ``URI_EXAMPLES``. Without readable source, the transport is imported instead.
+    """
+    spec = importlib.util.find_spec(module_name)
+    origin = spec.origin if spec else None
+    try:
+        source = Path(origin).read_text(encoding="utf-8") if origin else None
+    except (OSError, ValueError):
+        source = None
+    if source is None:
+        try:
+            return importlib.import_module(module_name)
+        except ImportError:
+            return None
+
+    tree = _parse_up_to_open(source)
+    stand_in = ModuleType(module_name, ast.get_docstring(tree, clean=False))
+    stand_in.__dict__.update(__file__=origin, open=SimpleNamespace(__doc__=None))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "open":
+            stand_in.__dict__["open"].__doc__ = ast.get_docstring(node, clean=False)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in ("SCHEME", "SCHEMES", "URI_EXAMPLES"):
+                    with contextlib.suppress(ValueError):
+                        stand_in.__dict__[target.id] = ast.literal_eval(node.value)
+    return stand_in
+
+
+def _iter_transports() -> Iterator[tuple[str, ModuleType]]:
+    """Yield ``(scheme, module)`` for each transport, with a stand-in for each one that is not imported yet."""
+    stand_ins: dict[str, ModuleType | None] = {}
+    schemes = {**transport._REGISTRY, **transport._LAZY}  # noqa: SLF001  # intra-package coupling
+    for scheme, module in sorted(schemes.items()):
+        if isinstance(module, str):
+            if module not in stand_ins:
+                stand_ins[module] = _read_transport_metadata(module)
+            module = stand_ins[module]  # noqa: PLW2901  # swap the name for its stand-in
+            if module is None or getattr(module, "MISSING_DEPS", False):
+                continue
+        yield scheme, module
+
+
 def tweak_open_docstring(f: Callable[..., Any]) -> None:
     """Inject transport, compression and example sections into ``f``'s docstring."""
     buf = io.StringIO()
@@ -171,7 +249,7 @@ def tweak_open_docstring(f: Callable[..., Any]) -> None:
 
     print(f"{LPAD}Transports:", file=buf)
     print(file=buf)
-    for scheme, submodule in sorted(transport._REGISTRY.items()):  # noqa: SLF001  # intra-package coupling
+    for scheme, submodule in _iter_transports():
         if scheme == transport.NO_SCHEME or submodule in seen:
             continue
         seen.add(submodule)
@@ -220,7 +298,7 @@ def tweak_parse_uri_docstring(f: Callable[..., Any]) -> None:
     schemes = []
     examples = []
 
-    for scheme, submodule in sorted(transport._REGISTRY.items()):  # noqa: SLF001  # intra-package coupling
+    for scheme, submodule in _iter_transports():
         if scheme == transport.NO_SCHEME or submodule in seen:
             continue
 

@@ -82,6 +82,7 @@ Have a look at the existing mechanisms to see how they work.
 You may define other functions and classes as necessary for your implementation.
 
 Once your module is working, register it in the [smart_open.transport](smart_open/transport.py) submodule.
+Add a built-in transport and its schemes to `_BUILTIN_TRANSPORTS` there, so it is imported only on first use of one of its schemes.
 The `register_transport()` function updates a mapping from schemes to the modules that implement functionality for them.
 
 Once you've registered your new transport module, the following will happen automagically:
